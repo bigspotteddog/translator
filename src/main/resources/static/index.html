@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice Translator - Real-time Transcription</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            padding: 40px;
+            max-width: 600px;
+            width: 100%;
+        }
+
+        h1 {
+            color: #333;
+            margin-bottom: 10px;
+            font-size: 28px;
+        }
+
+        .subtitle {
+            color: #666;
+            margin-bottom: 30px;
+            font-size: 14px;
+        }
+
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 30px;
+        }
+
+        button {
+            flex: 1;
+            padding: 12px 20px;
+            border: none;
+            border-radius: 6px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        .btn-start {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+
+        .btn-start:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn-stop {
+            background: #f44336;
+            color: white;
+        }
+
+        .btn-stop:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(244, 67, 54, 0.4);
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .status {
+            background: #f5f5f5;
+            padding: 15px;
+            border-radius: 6px;
+            margin-bottom: 20px;
+            border-left: 4px solid #667eea;
+        }
+
+        .status-indicator {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #ccc;
+            margin-right: 8px;
+            animation: pulse 2s infinite;
+        }
+
+        .status-indicator.connected {
+            background: #4caf50;
+        }
+
+        .status-indicator.recording {
+            background: #ff9800;
+            animation: pulse-recording 1s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        @keyframes pulse-recording {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; transform: scale(1.1); }
+        }
+
+        .status-text {
+            font-size: 14px;
+            color: #666;
+        }
+
+        .transcription-section {
+            margin-top: 20px;
+        }
+
+        .transcription-label {
+            font-weight: 600;
+            color: #333;
+            margin-bottom: 10px;
+            font-size: 14px;
+        }
+
+        .transcription-box {
+            background: #f9f9f9;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            padding: 15px;
+            min-height: 100px;
+            max-height: 300px;
+            overflow-y: auto;
+            font-size: 16px;
+            line-height: 1.6;
+            color: #333;
+        }
+
+        .transcription-box:empty::before {
+            content: "Transcription will appear here...";
+            color: #999;
+            font-style: italic;
+        }
+
+        .transcript-segment {
+            margin-bottom: 8px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #eee;
+        }
+
+        .transcript-segment:last-child {
+            border-bottom: none;
+            margin-bottom: 0;
+            padding-bottom: 0;
+        }
+
+        .confidence {
+            font-size: 12px;
+            color: #999;
+            margin-top: 2px;
+        }
+
+        .error {
+            background: #ffebee;
+            color: #c62828;
+            padding: 12px;
+            border-radius: 6px;
+            margin-top: 10px;
+            border-left: 4px solid #c62828;
+        }
+
+        .info {
+            background: #e3f2fd;
+            color: #1565c0;
+            padding: 12px;
+            border-radius: 6px;
+            margin-top: 10px;
+            border-left: 4px solid #1565c0;
+            font-size: 14px;
+        }
+
+        .settings {
+            margin-top: 30px;
+            padding-top: 20px;
+            border-top: 1px solid #eee;
+        }
+
+        .setting-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+
+        .setting-item label {
+            flex: 1;
+            color: #666;
+            font-size: 14px;
+        }
+
+        .setting-item select {
+            padding: 6px 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+
+        .stats {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 20px;
+        }
+
+        .stat {
+            background: #f5f5f5;
+            padding: 12px;
+            border-radius: 6px;
+            text-align: center;
+        }
+
+        .stat-value {
+            font-size: 18px;
+            font-weight: 600;
+            color: #667eea;
+        }
+
+        .stat-label {
+            font-size: 12px;
+            color: #999;
+            margin-top: 4px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎤 Voice Translator</h1>
+        <p class="subtitle">Real-time transcription powered by AWS Transcribe</p>
+
+        <div class="controls">
+            <button class="btn-start" id="startBtn" onclick="startRecording()">Start Recording</button>
+            <button class="btn-stop" id="stopBtn" onclick="stopRecording()" disabled>Stop Recording</button>
+        </div>
+
+        <div class="status">
+            <span class="status-indicator" id="statusIndicator"></span>
+            <span class="status-text" id="statusText">Ready to connect</span>
+        </div>
+
+        <div class="transcription-section">
+            <div class="transcription-label">Live Transcription</div>
+            <div class="transcription-box" id="transcriptionBox"></div>
+        </div>
+
+        <div id="messageBox"></div>
+
+        <div class="stats">
+            <div class="stat">
+                <div class="stat-value" id="charCount">0</div>
+                <div class="stat-label">Characters</div>
+            </div>
+            <div class="stat">
+                <div class="stat-value" id="wordCount">0</div>
+                <div class="stat-label">Words</div>
+            </div>
+        </div>
+
+        <div class="settings">
+            <div class="setting-item">
+                <label for="sampleRate">Sample Rate:</label>
+                <select id="sampleRate">
+                    <option value="16000">16 kHz (Recommended)</option>
+                    <option value="8000">8 kHz</option>
+                </select>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let mediaStream;
+        let ws;
+        let isRecording = false;
+        let fullTranscript = '';
+
+        async function startRecording() {
+            try {
+                // Request microphone access
+                mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+                
+                // Use MediaRecorder for audio capture
+                const mediaRecorder = new MediaRecorder(mediaStream);
+                
+                // Initialize WebSocket connection
+                const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                ws = new WebSocket(protocol + '//' + window.location.host + '/ws/transcribe/english');
+                ws.binaryType = 'arraybuffer';
+                
+                ws.onopen = () => {
+                    updateStatus('connected', '🟢 Connected - Recording...');
+                    isRecording = true;
+                    document.getElementById('startBtn').disabled = true;
+                    document.getElementById('stopBtn').disabled = false;
+                    clearMessages();
+                    mediaRecorder.start(100); // Send data every 100ms
+                };
+                
+                ws.onmessage = (event) => {
+                    const data = JSON.parse(event.data);
+                    
+                    if (data.status === 'connected') {
+                        updateStatus('connected', '🟢 Connected - Ready to send audio');
+                    } else if (data.status === 'streaming') {
+                        updateStatus('recording', '🔴 Streaming audio...');
+                    } else if (data.transcript) {
+                        addTranscriptSegment(data.transcript, data.confidence);
+                    } else if (data.error) {
+                        showError('Transcription error: ' + data.error);
+                        updateStatus('error', '❌ Error: ' + data.error);
+                    }
+                };
+                
+                ws.onerror = (error) => {
+                    showError('WebSocket error: ' + error);
+                    updateStatus('error', '❌ Connection error');
+                    stopRecording();
+                };
+                
+                ws.onclose = () => {
+                    updateStatus('disconnected', '⚪ Disconnected');
+                    isRecording = false;
+                };
+                
+                // Send audio data chunks to server
+                mediaRecorder.ondataavailable = (event) => {
+                    if (isRecording && ws && ws.readyState === WebSocket.OPEN && event.data.size > 0) {
+                        ws.send(event.data);
+                    }
+                };
+                
+                showInfo('Microphone access granted. Listening...');
+            } catch (error) {
+                showError('Microphone error: ' + error.message);
+                console.error('Error:', error);
+            }
+        }
+
+        function stopRecording() {
+            isRecording = false;
+            
+            if (mediaStream) {
+                mediaStream.getTracks().forEach(track => track.stop());
+            }
+            
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send('end');
+                ws.close();
+            }
+            
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('stopBtn').disabled = true;
+            updateStatus('disconnected', '⚪ Recording stopped');
+            showInfo('Recording completed.');
+        }
+
+        function updateStatus(state, text) {
+            const indicator = document.getElementById('statusIndicator');
+            const statusText = document.getElementById('statusText');
+            
+            indicator.className = 'status-indicator ' + state;
+            statusText.textContent = text;
+        }
+
+        function addTranscriptSegment(text, confidence) {
+            fullTranscript += text + ' ';
+            
+            const box = document.getElementById('transcriptionBox');
+            const segment = document.createElement('div');
+            segment.className = 'transcript-segment';
+            segment.innerHTML = text + 
+                (confidence ? `<div class="confidence">Confidence: ${(confidence * 100).toFixed(1)}%</div>` : '');
+            box.appendChild(segment);
+            
+            // Auto-scroll to bottom
+            box.scrollTop = box.scrollHeight;
+            
+            updateStats();
+        }
+
+        function updateStats() {
+            const charCount = fullTranscript.length;
+            const wordCount = fullTranscript.trim().split(/\s+/).filter(w => w.length > 0).length;
+            
+            document.getElementById('charCount').textContent = charCount;
+            document.getElementById('wordCount').textContent = wordCount;
+        }
+
+        function showError(message) {
+            const box = document.getElementById('messageBox');
+            const div = document.createElement('div');
+            div.className = 'error';
+            div.textContent = message;
+            box.innerHTML = '';
+            box.appendChild(div);
+        }
+
+        function showInfo(message) {
+            const box = document.getElementById('messageBox');
+            const div = document.createElement('div');
+            div.className = 'info';
+            div.textContent = message;
+            box.innerHTML = '';
+            box.appendChild(div);
+        }
+
+        function clearMessages() {
+            document.getElementById('messageBox').innerHTML = '';
+        }
+
+        // Initialize
+        updateStatus('disconnected', 'Ready to connect');
+    </script>
+</body>
+</html>

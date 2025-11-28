@@ -1,0 +1,356 @@
+package com.example.demo;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.web.socket.config.annotation.EnableWebSocket;
+import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
+import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.BinaryMessage;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.handler.AbstractWebSocketHandler;
+import software.amazon.awssdk.services.transcribestreaming.TranscribeStreamingAsyncClient;
+import software.amazon.awssdk.services.transcribestreaming.model.*;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.transcribestreaming.model.AudioEvent;
+import software.amazon.awssdk.services.transcribestreaming.model.AudioStream;
+import software.amazon.awssdk.services.transcribestreaming.model.StartStreamTranscriptionResponseHandler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import java.nio.ByteBuffer;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
+import org.reactivestreams.Publisher;
+import org.reactivestreams.Subscriber;
+import org.reactivestreams.Subscription;
+import software.amazon.awssdk.core.async.SdkPublisher;
+
+@SpringBootApplication
+public class DemoApplication {
+
+	public static void main(String[] args) {
+		SpringApplication.run(DemoApplication.class, args);
+	}
+
+	@Bean
+	public TranscribeStreamingAsyncClient transcribeStreamingAsyncClient(
+			@Value("${aws.region:us-east-2}") String regionName) {
+		return TranscribeStreamingAsyncClient.builder()
+				.region(Region.of(regionName))
+				.build();
+	}
+}
+
+@Configuration
+@EnableWebSocket
+class WebSocketConfig implements WebSocketConfigurer {
+
+	private final AudioTranscribeStreamHandler transcribeHandler;
+
+	public WebSocketConfig(AudioTranscribeStreamHandler transcribeHandler) {
+		this.transcribeHandler = transcribeHandler;
+	}
+
+	@Override
+	public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
+		registry.addHandler(transcribeHandler, "/ws/transcribe/english").setAllowedOrigins("*");
+		registry.addHandler(transcribeHandler, "/ws/transcribe/russian").setAllowedOrigins("*");
+	}
+}
+
+@org.springframework.stereotype.Component
+class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
+
+	private static final Logger logger = LoggerFactory.getLogger(AudioTranscribeStreamHandler.class);
+	private final TranscribeStreamingAsyncClient client;
+
+	public AudioTranscribeStreamHandler(TranscribeStreamingAsyncClient client) {
+		this.client = client;
+	}
+
+	@Override
+	public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+		logger.info("WebSocket connection established: {}", session.getId());
+		session.sendMessage(new TextMessage("{\"status\": \"connected\", \"message\": \"Ready to transcribe\"}"));
+	}
+
+	@Override
+	public void handleBinaryMessage(WebSocketSession session, BinaryMessage message) throws Exception {
+		ByteBuffer payload = message.getPayload();
+		byte[] audioBytes = new byte[payload.remaining()];
+		payload.get(audioBytes);
+
+		logger.debug("Received audio chunk: {} bytes", audioBytes.length);
+
+		Map<String, Object> sessionData = session.getAttributes();
+		
+		// Initialize transcription on first chunk
+		if (!sessionData.containsKey("transcriptionStarted")) {
+			sessionData.put("transcriptionStarted", true);
+			sessionData.put("chunkCount", 0);
+			sessionData.put("audioQueue", new LinkedBlockingQueue<byte[]>());
+			logger.info("Starting transcription for session: {}", session.getId());
+			startTranscription(session);
+		}
+		
+		// Queue audio for transcription
+		BlockingQueue<byte[]> queue = (BlockingQueue<byte[]>) sessionData.get("audioQueue");
+		if (queue != null) {
+			queue.offer(audioBytes);
+		}
+		
+		int chunkCount = (Integer) sessionData.get("chunkCount") + 1;
+		sessionData.put("chunkCount", chunkCount);
+		
+		if (chunkCount % 10 == 0) {
+			logger.info("Session {}: {} chunks received (~{} KB)", 
+				session.getId(), chunkCount, (chunkCount * audioBytes.length) / 1024);
+		}
+	}
+
+	@Override
+	public void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
+		String payload = message.getPayload();
+		logger.info("Received text message: {}", payload);
+		
+		if ("end".equalsIgnoreCase(payload)) {
+			int totalChunks = (Integer) session.getAttributes().getOrDefault("chunkCount", 0);
+			BlockingQueue<byte[]> queue = (BlockingQueue<byte[]>) session.getAttributes().get("audioQueue");
+			
+			if (queue != null) {
+				queue.offer(new byte[0]); // Signal end
+			}
+			
+			logger.info("Transcription ended for session: {}. Total chunks: {}", session.getId(), totalChunks);
+			session.sendMessage(new TextMessage("{\"status\": \"completed\", \"message\": \"Transcription finished\"}"));
+			
+			// Close after a delay to allow final processing
+			new Thread(() -> {
+				try {
+					Thread.sleep(2000);
+					session.close();
+				} catch (Exception e) {
+					logger.error("Error closing session", e);
+				}
+			}).start();
+		}
+	}
+
+	@Override
+	public void handleTransportError(WebSocketSession session, Throwable exception) throws Exception {
+		logger.error("Transport error on session {}: {}", session.getId(), exception.getMessage());
+		try {
+			session.sendMessage(new TextMessage("{\"error\": \"" + exception.getMessage() + "\"}"));
+		} catch (Exception e) {
+			logger.error("Error sending error message", e);
+		}
+	}
+
+	private void startTranscription(WebSocketSession session) {
+		BlockingQueue<byte[]> audioQueue = (BlockingQueue<byte[]>) session.getAttributes().get("audioQueue");
+		
+		new Thread(() -> {
+			try {
+				logger.info("AWS Transcribe Streaming started for session: {}", session.getId());
+				
+				// Create AWS request
+				StartStreamTranscriptionRequest request = StartStreamTranscriptionRequest.builder()
+						.languageCode("en-US")
+						.mediaEncoding(MediaEncoding.PCM)
+						.mediaSampleRateHertz(48000)
+						.build();
+				
+				// Create audio publisher
+				AudioPublisher audioPublisher = new AudioPublisher(audioQueue);
+				
+				// Create response handler
+				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session);
+				
+				// Call AWS Transcribe Streaming
+				client.startStreamTranscription(request, audioPublisher, responseHandler)
+						.whenComplete((response, error) -> {
+							if (error != null) {
+								logger.error("Transcription failed: {}", error.getMessage());
+								try {
+									session.sendMessage(new TextMessage("{\"error\": \"" + error.getMessage() + "\"}"));
+								} catch (Exception e) {
+									logger.error("Error sending error", e);
+								}
+							} else {
+								logger.info("Transcription completed successfully");
+							}
+						})
+						.join();
+				
+				logger.info("Transcription stream closed for session: {}", session.getId());
+				
+			} catch (Exception e) {
+				logger.error("Error in transcriber thread: {}", e.getMessage(), e);
+				try {
+					session.sendMessage(new TextMessage("{\"error\": \"" + e.getMessage() + "\"}"));
+				} catch (Exception ex) {
+					logger.error("Error sending error", ex);
+				}
+			}
+		}, "transcriber-" + session.getId()).start();
+	}
+
+	private String escapeJson(String str) {
+		if (str == null) return "";
+		return str.replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r");
+	}
+}
+
+class AudioPublisher implements Publisher<AudioStream> {
+	private final BlockingQueue<byte[]> audioQueue;
+	private static final Logger logger = LoggerFactory.getLogger(AudioPublisher.class);
+
+	public AudioPublisher(BlockingQueue<byte[]> audioQueue) {
+		this.audioQueue = audioQueue;
+	}
+
+	@Override
+	public void subscribe(Subscriber<? super AudioStream> s) {
+		s.onSubscribe(new AudioSubscription(s, audioQueue));
+	}
+
+	private static class AudioSubscription implements Subscription {
+		private final Subscriber<? super AudioStream> subscriber;
+		private final BlockingQueue<byte[]> audioQueue;
+		private final ExecutorService executor = Executors.newFixedThreadPool(1);
+		private final AtomicLong demand = new AtomicLong(0);
+		private static final Logger logger = LoggerFactory.getLogger(AudioSubscription.class);
+
+		AudioSubscription(Subscriber<? super AudioStream> subscriber, BlockingQueue<byte[]> audioQueue) {
+			this.subscriber = subscriber;
+			this.audioQueue = audioQueue;
+		}
+
+		@Override
+		public void request(long n) {
+			if (n <= 0) {
+				subscriber.onError(new IllegalArgumentException("Demand must be positive"));
+				return;
+			}
+
+			demand.getAndAdd(n);
+
+			executor.submit(() -> {
+				try {
+					do {
+						byte[] audioData = audioQueue.take();
+						
+						// Empty byte array signals end of stream
+						if (audioData.length == 0) {
+							logger.info("End of audio stream reached");
+							subscriber.onComplete();
+							break;
+						}
+						
+						AudioEvent audioEvent = AudioEvent.builder()
+								.audioChunk(SdkBytes.fromByteArray(audioData))
+								.build();
+						
+						subscriber.onNext(audioEvent);
+					} while (demand.decrementAndGet() > 0);
+				} catch (InterruptedException e) {
+					logger.error("AudioPublisher interrupted", e);
+					subscriber.onError(e);
+				} catch (Exception e) {
+					logger.error("Error in audio publisher", e);
+					subscriber.onError(e);
+				}
+			});
+		}
+
+		@Override
+		public void cancel() {
+			executor.shutdown();
+		}
+	}
+}
+
+class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHandler {
+	private final WebSocketSession session;
+	private static final Logger logger = LoggerFactory.getLogger(TranscriptionResponseHandler.class);
+
+	public TranscriptionResponseHandler(WebSocketSession session) {
+		this.session = session;
+	}
+
+	@Override
+	public void responseReceived(StartStreamTranscriptionResponse response) {
+		logger.info("Transcription response received: {}", response.requestId());
+	}
+
+	@Override
+	public void onEventStream(SdkPublisher<TranscriptResultStream> publisher) {
+		logger.info("Event stream received");
+		publisher.subscribe(event -> {
+			if (event instanceof TranscriptEvent) {
+				TranscriptEvent transcriptEvent = (TranscriptEvent) event;
+				for (Result result : transcriptEvent.transcript().results()) {
+					if (!result.isPartial()) {
+						for (Alternative alternative : result.alternatives()) {
+							String transcript = alternative.transcript();
+							double confidence = alternative.items().stream()
+									.mapToDouble(item -> item.confidence() != null ? item.confidence() : 1.0)
+									.average()
+									.orElse(1.0);
+							
+							try {
+								if (session.isOpen()) {
+									String jsonResponse = "{\"transcript\": \"" + escapeJson(transcript) + "\", \"confidence\": " + confidence + "}";
+									session.sendMessage(new TextMessage(jsonResponse));
+									logger.info("Sent transcript: {}", transcript);
+								}
+							} catch (Exception e) {
+								logger.error("Error sending transcript", e);
+							}
+						}
+					}
+				}
+			}
+		});
+	}
+
+	@Override
+	public void exceptionOccurred(Throwable throwable) {
+		logger.error("Exception occurred: {}", throwable.getMessage(), throwable);
+		try {
+			if (session.isOpen()) {
+				session.sendMessage(new TextMessage("{\"error\": \"" + escapeJson(throwable.getMessage()) + "\"}"));
+			}
+		} catch (Exception e) {
+			logger.error("Error sending error message", e);
+		}
+	}
+
+	@Override
+	public void complete() {
+		logger.info("Transcription completed");
+		try {
+			if (session.isOpen()) {
+				session.sendMessage(new TextMessage("{\"status\": \"completed\"}"));
+			} else {
+				logger.info("Session already closed, skipping completion message");
+			}
+		} catch (Exception e) {
+			logger.error("Error sending completion message", e);
+		}
+	}
+
+	private String escapeJson(String str) {
+		if (str == null) return "";
+		return str.replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r");
+	}
+}
