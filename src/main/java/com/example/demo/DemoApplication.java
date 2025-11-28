@@ -294,31 +294,73 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 
 	@Override
 	public void onEventStream(SdkPublisher<TranscriptResultStream> publisher) {
-		logger.info("Event stream received");
-		publisher.subscribe(event -> {
-			if (event instanceof TranscriptEvent) {
-				TranscriptEvent transcriptEvent = (TranscriptEvent) event;
-				for (Result result : transcriptEvent.transcript().results()) {
-					if (!result.isPartial()) {
-						for (Alternative alternative : result.alternatives()) {
-							String transcript = alternative.transcript();
-							double confidence = alternative.items().stream()
-									.mapToDouble(item -> item.confidence() != null ? item.confidence() : 1.0)
-									.average()
-									.orElse(1.0);
-							
-							try {
-								if (session.isOpen()) {
-									String jsonResponse = "{\"transcript\": \"" + escapeJson(transcript) + "\", \"confidence\": " + confidence + "}";
-									session.sendMessage(new TextMessage(jsonResponse));
-									logger.info("Sent transcript: {}", transcript);
+		logger.info("Event stream received, subscribing to publisher");
+		
+		publisher.subscribe(new Subscriber<TranscriptResultStream>() {
+			@Override
+			public void onSubscribe(Subscription s) {
+				logger.info("Subscription established, requesting Long.MAX_VALUE items");
+				s.request(Long.MAX_VALUE);
+				logger.info("Demand requested successfully");
+			}
+
+			@Override
+			public void onNext(TranscriptResultStream event) {
+				logger.info("onNext called with event type: {}", event.getClass().getSimpleName());
+				
+				if (event instanceof TranscriptEvent) {
+					logger.info("Received TranscriptEvent");
+					TranscriptEvent transcriptEvent = (TranscriptEvent) event;
+					Transcript transcript = transcriptEvent.transcript();
+					logger.info("Transcript has {} results", transcript.results().size());
+					
+					for (int i = 0; i < transcript.results().size(); i++) {
+						Result result = transcript.results().get(i);
+						logger.info("Result {}: isPartial={}, alternatives={}", i, result.isPartial(), result.alternatives().size());
+						
+						if (!result.isPartial()) {
+							logger.info("Processing final result {}", i);
+							for (int j = 0; j < result.alternatives().size(); j++) {
+								Alternative alternative = result.alternatives().get(j);
+								String transcriptText = alternative.transcript();
+								logger.info("Alternative {}: {}", j, transcriptText);
+								
+								double confidence = alternative.items().stream()
+										.mapToDouble(item -> item.confidence() != null ? item.confidence() : 1.0)
+										.average()
+										.orElse(1.0);
+								
+								logger.info("Confidence: {}, Session open: {}", confidence, session.isOpen());
+								
+								try {
+									if (session.isOpen()) {
+										String jsonResponse = "{\"transcript\": \"" + escapeJson(transcriptText) + "\", \"confidence\": " + confidence + "}";
+										session.sendMessage(new TextMessage(jsonResponse));
+										logger.info("Sent transcript: {}", transcriptText);
+									} else {
+										logger.warn("Session not open, cannot send transcript");
+									}
+								} catch (Exception e) {
+									logger.error("Error sending transcript", e);
 								}
-							} catch (Exception e) {
-								logger.error("Error sending transcript", e);
 							}
+						} else {
+							logger.debug("Skipping partial result {}", i);
 						}
 					}
+				} else {
+					logger.info("Event is not TranscriptEvent, it is: {}", event.getClass().getName());
 				}
+			}
+
+			@Override
+			public void onError(Throwable t) {
+				logger.error("ERROR in event stream subscriber", t);
+			}
+
+			@Override
+			public void onComplete() {
+				logger.info("Event stream subscriber onComplete called");
 			}
 		});
 	}
