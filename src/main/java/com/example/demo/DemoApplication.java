@@ -19,6 +19,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.transcribestreaming.model.AudioEvent;
 import software.amazon.awssdk.services.transcribestreaming.model.AudioStream;
 import software.amazon.awssdk.services.transcribestreaming.model.StartStreamTranscriptionResponseHandler;
+import software.amazon.awssdk.services.translate.TranslateClient;
+import software.amazon.awssdk.services.translate.model.TranslateTextRequest;
+import software.amazon.awssdk.services.translate.model.TranslateTextResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.nio.ByteBuffer;
@@ -48,6 +51,14 @@ public class DemoApplication {
 				.region(Region.of(regionName))
 				.build();
 	}
+
+	@Bean
+	public TranslateClient translateClient(
+			@Value("${aws.region:us-east-2}") String regionName) {
+		return TranslateClient.builder()
+				.region(Region.of(regionName))
+				.build();
+	}
 }
 
 @Configuration
@@ -71,10 +82,12 @@ class WebSocketConfig implements WebSocketConfigurer {
 class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 
 	private static final Logger logger = LoggerFactory.getLogger(AudioTranscribeStreamHandler.class);
-	private final TranscribeStreamingAsyncClient client;
+	private final TranscribeStreamingAsyncClient transcribeClient;
+	private final TranslateClient translateClient;
 
-	public AudioTranscribeStreamHandler(TranscribeStreamingAsyncClient client) {
-		this.client = client;
+	public AudioTranscribeStreamHandler(TranscribeStreamingAsyncClient transcribeClient, TranslateClient translateClient) {
+		this.transcribeClient = transcribeClient;
+		this.translateClient = translateClient;
 	}
 
 	@Override
@@ -173,10 +186,10 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 				AudioPublisher audioPublisher = new AudioPublisher(audioQueue);
 				
 				// Create response handler
-				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session);
+				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session, translateClient);
 				
 				// Call AWS Transcribe Streaming
-				client.startStreamTranscription(request, audioPublisher, responseHandler)
+				transcribeClient.startStreamTranscription(request, audioPublisher, responseHandler)
 						.whenComplete((response, error) -> {
 							if (error != null) {
 								logger.error("Transcription failed: {}", error.getMessage());
@@ -281,10 +294,12 @@ class AudioPublisher implements Publisher<AudioStream> {
 
 class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHandler {
 	private final WebSocketSession session;
+	private final TranslateClient translateClient;
 	private static final Logger logger = LoggerFactory.getLogger(TranscriptionResponseHandler.class);
 
-	public TranscriptionResponseHandler(WebSocketSession session) {
+	public TranscriptionResponseHandler(WebSocketSession session, TranslateClient translateClient) {
 		this.session = session;
+		this.translateClient = translateClient;
 	}
 
 	@Override
@@ -334,9 +349,19 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 								
 								try {
 									if (session.isOpen()) {
-										String jsonResponse = "{\"transcript\": \"" + escapeJson(transcriptText) + "\", \"confidence\": " + confidence + "}";
+										// Translate to Russian
+										TranslateTextRequest translateRequest = TranslateTextRequest.builder()
+												.text(transcriptText)
+												.sourceLanguageCode("en")
+												.targetLanguageCode("ru")
+												.build();
+										
+										String translatedText = translateClient.translateText(translateRequest).translatedText();
+										logger.info("Translated: {} -> {}", transcriptText, translatedText);
+										
+										String jsonResponse = "{\"transcript\": \"" + escapeJson(transcriptText) + "\", \"translation\": \"" + escapeJson(translatedText) + "\", \"confidence\": " + confidence + "}";
 										session.sendMessage(new TextMessage(jsonResponse));
-										logger.info("Sent transcript: {}", transcriptText);
+										logger.info("Sent transcript with translation");
 									} else {
 										logger.warn("Session not open, cannot send transcript");
 									}

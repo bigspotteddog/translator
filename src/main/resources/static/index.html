@@ -13,7 +13,6 @@
 
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             min-height: 100vh;
             display: flex;
             justify-content: center;
@@ -26,7 +25,6 @@
             border-radius: 12px;
             box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
             padding: 40px;
-            max-width: 600px;
             width: 100%;
         }
 
@@ -138,16 +136,30 @@
         }
 
         .transcription-box {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            height: 300px;
+        }
+
+        .transcription-column {
             background: #f9f9f9;
             border: 1px solid #ddd;
             border-radius: 6px;
             padding: 15px;
-            min-height: 100px;
-            max-height: 300px;
             overflow-y: auto;
-            font-size: 16px;
-            line-height: 1.6;
+            font-size: 14px;
+            line-height: 1.5;
             color: #333;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .transcription-column-header {
+            font-weight: 600;
+            color: #667eea;
+            margin-bottom: 10px;
+            font-size: 14px;
         }
 
         .transcription-box:empty::before {
@@ -262,7 +274,16 @@
 
         <div class="transcription-section">
             <div class="transcription-label">Live Transcription</div>
-            <div class="transcription-box" id="transcriptionBox"></div>
+            <div class="transcription-box">
+                <div class="transcription-column">
+                    <div class="transcription-column-header">English</div>
+                    <div id="transcriptionBoxEN" style="flex: 1; overflow-y: auto;"></div>
+                </div>
+                <div class="transcription-column">
+                    <div class="transcription-column-header">Русский</div>
+                    <div id="transcriptionBoxRU" style="flex: 1; overflow-y: auto;"></div>
+                </div>
+            </div>
         </div>
 
         <div id="messageBox"></div>
@@ -322,7 +343,7 @@
                     } else if (data.status === 'streaming') {
                         updateStatus('recording', '🔴 Streaming audio...');
                     } else if (data.transcript) {
-                        addTranscriptSegment(data.transcript, data.confidence);
+                        addTranscriptSegment(data.transcript, data.confidence, data.translation);
                     } else if (data.error) {
                         showError('Transcription error: ' + data.error);
                         updateStatus('error', '❌ Error: ' + data.error);
@@ -396,18 +417,40 @@
             statusText.textContent = text;
         }
 
-        function addTranscriptSegment(text, confidence) {
+        function addTranscriptSegment(text, confidence, translation) {
             fullTranscript += text + ' ';
             
-            const box = document.getElementById('transcriptionBox');
-            const segment = document.createElement('div');
-            segment.className = 'transcript-segment';
-            segment.innerHTML = text + 
-                (confidence ? `<div class="confidence">Confidence: ${(confidence * 100).toFixed(1)}%</div>` : '');
-            box.appendChild(segment);
+            // Add to English column
+            const enBox = document.getElementById('transcriptionBoxEN');
+            const enSegment = document.createElement('div');
+            enSegment.className = 'transcript-segment';
             
-            // Auto-scroll to bottom
-            box.scrollTop = box.scrollHeight;
+            let html = text;
+            if (confidence) {
+                html += `<div class="confidence">Confidence: ${(confidence * 100).toFixed(1)}%</div>`;
+            }
+            
+            enSegment.innerHTML = html;
+            enBox.appendChild(enSegment);
+            
+            // Scroll to bottom
+            setTimeout(() => {
+                enBox.scrollTop = enBox.scrollHeight;
+            }, 0);
+            
+            // Add to Russian column
+            if (translation) {
+                const ruBox = document.getElementById('transcriptionBoxRU');
+                const ruSegment = document.createElement('div');
+                ruSegment.className = 'transcript-segment';
+                ruSegment.innerHTML = translation;
+                ruBox.appendChild(ruSegment);
+                
+                // Scroll to bottom
+                setTimeout(() => {
+                    ruBox.scrollTop = ruBox.scrollHeight;
+                }, 0);
+            }
             
             updateStats();
         }
