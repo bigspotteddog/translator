@@ -424,17 +424,17 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 							String transcriptText = alternative.transcript();
 							
 							if (!transcriptText.isEmpty() && !result.isPartial()) {
-								// Only send final results for display and synthesize audio immediately
+								// Buffer final results and check for sentence boundaries
 								synchronized(textBuffer) {
 									if (textBuffer.length() > 0) {
 										textBuffer.append(" ");
 									}
 									textBuffer.append(transcriptText);
 									logger.debug("Added final result to buffer: {}", transcriptText);
+									
+									// Check if we have complete sentences
+									processSentences();
 								}
-								
-								logger.debug("Final result: {}", transcriptText);
-								translateAndSend(transcriptText, 1.0, true); // Synthesize audio as we go
 							}
 						}
 					}
@@ -471,6 +471,16 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 	public void complete() {
 		logger.info("Transcription completed");
 		
+		// Process any remaining text in buffer
+		synchronized(textBuffer) {
+			if (textBuffer.length() > 0) {
+				String remainingText = textBuffer.toString();
+				textBuffer.setLength(0);
+				logger.info("Processing remaining buffered text: {}", remainingText);
+				translateAndSend(remainingText, 1.0, true);
+			}
+		}
+		
 		try {
 			if (session.isOpen()) {
 				session.sendMessage(new TextMessage("{\"status\": \"completed\"}"));
@@ -479,6 +489,39 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 			}
 		} catch (Exception e) {
 			logger.error("Error sending completion message", e);
+		}
+	}
+
+	private void processSentences() {
+		// Extract and process complete sentences from textBuffer
+		String text = textBuffer.toString();
+		int lastSentenceEnd = -1;
+		
+		// Find the last sentence-ending punctuation
+		for (int i = text.length() - 1; i >= 0; i--) {
+			char c = text.charAt(i);
+			if (c == '.' || c == '!' || c == '?') {
+				lastSentenceEnd = i + 1;
+				break;
+			}
+		}
+		
+		// If we found a sentence ending, process all complete sentences up to that point
+		if (lastSentenceEnd > 0) {
+			String completeSentences = text.substring(0, lastSentenceEnd).trim();
+			String remainingText = text.substring(lastSentenceEnd).trim();
+			
+			logger.info("Found complete sentence(s): {}", completeSentences);
+			
+			// Clear buffer and re-add remaining text
+			textBuffer.setLength(0);
+			if (!remainingText.isEmpty()) {
+				textBuffer.append(remainingText);
+				logger.debug("Remaining text in buffer: {}", remainingText);
+			}
+			
+			// Translate and synthesize the complete sentence(s)
+			translateAndSend(completeSentences, 1.0, true);
 		}
 	}
 
