@@ -581,9 +581,29 @@
                 setTimeout(() => {
                     targetBox.scrollTop = targetBox.scrollHeight;
                 }, 0);
+                
+                // Sync heights of corresponding segments
+                setTimeout(() => {
+                    syncSegmentHeights(sourceSegment, targetSegment);
+                }, 50);
             }
             
             updateStats();
+        }
+
+        function syncSegmentHeights(sourceSegment, targetSegment) {
+            const sourceHeight = sourceSegment.offsetHeight;
+            const targetHeight = targetSegment.offsetHeight;
+            const maxHeight = Math.max(sourceHeight, targetHeight);
+            
+            sourceSegment.style.minHeight = maxHeight + 'px';
+            targetSegment.style.minHeight = maxHeight + 'px';
+            
+            // Ensure alignment by using flexbox
+            sourceSegment.style.display = 'flex';
+            sourceSegment.style.alignItems = 'center';
+            targetSegment.style.display = 'flex';
+            targetSegment.style.alignItems = 'center';
         }
 
         function queueAudio(arrayBuffer) {
