@@ -73,8 +73,8 @@ class WebSocketConfig implements WebSocketConfigurer {
 
 	@Override
 	public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-		registry.addHandler(transcribeHandler, "/ws/transcribe/english").setAllowedOrigins("*");
-		registry.addHandler(transcribeHandler, "/ws/transcribe/russian").setAllowedOrigins("*");
+		registry.addHandler(transcribeHandler, "/ws/transcribe/en").setAllowedOrigins("*");
+		registry.addHandler(transcribeHandler, "/ws/transcribe/ru").setAllowedOrigins("*");
 	}
 }
 
@@ -93,6 +93,13 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 	@Override
 	public void afterConnectionEstablished(WebSocketSession session) throws Exception {
 		logger.info("WebSocket connection established: {}", session.getId());
+		
+		// Extract language from request path (e.g., /ws/transcribe/en or /ws/transcribe/ru)
+		String path = session.getUri().getPath();
+		String language = path.endsWith("/ru") ? "ru" : "en";
+		session.getAttributes().put("sourceLanguage", language);
+		
+		logger.info("Language set to: {}", language);
 		session.sendMessage(new TextMessage("{\"status\": \"connected\", \"message\": \"Ready to transcribe\"}"));
 	}
 
@@ -170,14 +177,22 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 
 	private void startTranscription(WebSocketSession session) {
 		BlockingQueue<byte[]> audioQueue = (BlockingQueue<byte[]>) session.getAttributes().get("audioQueue");
+		String lang = (String) session.getAttributes().get("sourceLanguage");
+		if (lang == null) {
+			lang = "en";
+		}
+		final String sourceLanguage = lang;
 		
 		new Thread(() -> {
 			try {
-				logger.info("AWS Transcribe Streaming started for session: {}", session.getId());
+				logger.info("AWS Transcribe Streaming started for session: {} with language: {}", session.getId(), sourceLanguage);
+				
+				// Map language code to AWS language code
+				String awsLanguageCode = sourceLanguage.equals("ru") ? "ru-RU" : "en-US";
 				
 				// Create AWS request
 				StartStreamTranscriptionRequest request = StartStreamTranscriptionRequest.builder()
-						.languageCode("en-US")
+						.languageCode(awsLanguageCode)
 						.mediaEncoding(MediaEncoding.PCM)
 						.mediaSampleRateHertz(48000)
 						.build();
@@ -186,7 +201,7 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 				AudioPublisher audioPublisher = new AudioPublisher(audioQueue);
 				
 				// Create response handler
-				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session, translateClient);
+				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session, translateClient, sourceLanguage);
 				
 				// Call AWS Transcribe Streaming
 				transcribeClient.startStreamTranscription(request, audioPublisher, responseHandler)
@@ -295,11 +310,13 @@ class AudioPublisher implements Publisher<AudioStream> {
 class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHandler {
 	private final WebSocketSession session;
 	private final TranslateClient translateClient;
+	private final String sourceLanguage;
 	private static final Logger logger = LoggerFactory.getLogger(TranscriptionResponseHandler.class);
 
-	public TranscriptionResponseHandler(WebSocketSession session, TranslateClient translateClient) {
+	public TranscriptionResponseHandler(WebSocketSession session, TranslateClient translateClient, String sourceLanguage) {
 		this.session = session;
 		this.translateClient = translateClient;
+		this.sourceLanguage = sourceLanguage;
 	}
 
 	@Override
@@ -349,15 +366,16 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 								
 								try {
 									if (session.isOpen()) {
-										// Translate to Russian
+										// Translate based on source language
+										String targetLanguage = sourceLanguage.equals("en") ? "ru" : "en";
 										TranslateTextRequest translateRequest = TranslateTextRequest.builder()
 												.text(transcriptText)
-												.sourceLanguageCode("en")
-												.targetLanguageCode("ru")
+												.sourceLanguageCode(sourceLanguage)
+												.targetLanguageCode(targetLanguage)
 												.build();
 										
 										String translatedText = translateClient.translateText(translateRequest).translatedText();
-										logger.info("Translated: {} -> {}", transcriptText, translatedText);
+										logger.info("Translated ({}->{}): {} -> {}", sourceLanguage, targetLanguage, transcriptText, translatedText);
 										
 										String jsonResponse = "{\"transcript\": \"" + escapeJson(transcriptText) + "\", \"translation\": \"" + escapeJson(translatedText) + "\", \"confidence\": " + confidence + "}";
 										session.sendMessage(new TextMessage(jsonResponse));

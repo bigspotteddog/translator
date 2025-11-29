@@ -215,6 +215,7 @@
             display: flex;
             align-items: center;
             margin-bottom: 15px;
+            gap: 10px;
         }
 
         .setting-item label {
@@ -228,6 +229,36 @@
             border: 1px solid #ddd;
             border-radius: 4px;
             font-size: 14px;
+        }
+
+        .language-group {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+
+        .language-group select {
+            padding: 6px 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+            flex: 1;
+        }
+
+        .swap-button {
+            padding: 6px 12px;
+            background: #667eea;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+            transition: background 0.3s ease;
+        }
+
+        .swap-button:hover {
+            background: #764ba2;
         }
 
         .stats {
@@ -301,11 +332,18 @@
 
         <div class="settings">
             <div class="setting-item">
-                <label for="sampleRate">Sample Rate:</label>
-                <select id="sampleRate">
-                    <option value="16000">16 kHz (Recommended)</option>
-                    <option value="8000">8 kHz</option>
-                </select>
+                <label>Language Pair:</label>
+                <div class="language-group">
+                    <select id="sourceLanguage">
+                        <option value="en">English</option>
+                        <option value="ru">Русский</option>
+                    </select>
+                    <button class="swap-button" onclick="swapLanguages()">⇄</button>
+                    <select id="targetLanguage">
+                        <option value="ru">Русский</option>
+                        <option value="en">English</option>
+                    </select>
+                </div>
             </div>
         </div>
     </div>
@@ -321,9 +359,16 @@
                 // Request microphone access
                 mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
                 
-                // Initialize WebSocket connection
+                // Clear previous content
+                document.getElementById('transcriptionBoxEN').innerHTML = '';
+                document.getElementById('transcriptionBoxRU').innerHTML = '';
+                fullTranscript = '';
+                updateStats();
+                
+                // Initialize WebSocket connection with selected language
+                const sourceLanguage = document.getElementById('sourceLanguage').value;
                 const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-                ws = new WebSocket(protocol + '//' + window.location.host + '/ws/transcribe/english');
+                ws = new WebSocket(protocol + '//' + window.location.host + '/ws/transcribe/' + sourceLanguage);
                 ws.binaryType = 'arraybuffer';
                 
                 ws.onopen = () => {
@@ -484,6 +529,30 @@
         function clearMessages() {
             document.getElementById('messageBox').innerHTML = '';
         }
+
+        function swapLanguages() {
+            const source = document.getElementById('sourceLanguage');
+            const target = document.getElementById('targetLanguage');
+            const temp = source.value;
+            source.value = target.value;
+            target.value = temp;
+            updateColumnHeaders();
+        }
+
+        function updateColumnHeaders() {
+            const sourceMap = { 'en': 'English', 'ru': 'Русский' };
+            const source = document.getElementById('sourceLanguage').value;
+            const target = document.getElementById('targetLanguage').value;
+            
+            const headers = document.querySelectorAll('.transcription-column-header');
+            if (headers.length >= 2) {
+                headers[0].textContent = sourceMap[source];
+                headers[1].textContent = sourceMap[target];
+            }
+        }
+
+        document.getElementById('sourceLanguage').addEventListener('change', updateColumnHeaders);
+        document.getElementById('targetLanguage').addEventListener('change', updateColumnHeaders);
 
         // Initialize
         updateStatus('disconnected', 'Ready to connect');
