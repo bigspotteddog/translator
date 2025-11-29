@@ -73,7 +73,13 @@ class WebSocketConfig implements WebSocketConfigurer {
 
 	@Override
 	public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-		registry.addHandler(transcribeHandler, "/ws/transcribe/**").setAllowedOrigins("*");
+		// Register handler for all language combinations
+		String[] languages = {"en", "es", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko", "ar", "hi"};
+		for (String source : languages) {
+			for (String target : languages) {
+				registry.addHandler(transcribeHandler, "/ws/transcribe/" + source + "/" + target).setAllowedOrigins("*");
+			}
+		}
 	}
 }
 
@@ -93,29 +99,30 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 	public void afterConnectionEstablished(WebSocketSession session) throws Exception {
 		logger.info("WebSocket connection established: {}", session.getId());
 		
-		// Extract languages from request path (e.g., /ws/transcribe/en/ru or /ws/transcribe/ru/en)
+		// Extract languages from request path (e.g., /ws/transcribe/en/ru)
 		String path = session.getUri().getPath();
-		logger.debug("WebSocket path: {}", path);
+		logger.info("WebSocket path: {}", path);
 		
 		String sourceLanguage = "en";
 		String targetLanguage = "ru";
 		
 		// Path format: /ws/transcribe/sourceLanguage/targetLanguage
-		if (path != null) {
-			String[] parts = path.split("/");
-			// parts[0] = "", parts[1] = "ws", parts[2] = "transcribe", parts[3] = source, parts[4] = target
-			if (parts.length > 3) {
-				sourceLanguage = parts[3];
+		// Example: /ws/transcribe/en/es
+		if (path != null && path.startsWith("/ws/transcribe/")) {
+			String pathSegment = path.substring("/ws/transcribe/".length());
+			String[] parts = pathSegment.split("/");
+			if (parts.length > 0) {
+				sourceLanguage = parts[0];
 			}
-			if (parts.length > 4) {
-				targetLanguage = parts[4];
+			if (parts.length > 1) {
+				targetLanguage = parts[1];
 			}
 		}
 		
 		session.getAttributes().put("sourceLanguage", sourceLanguage);
 		session.getAttributes().put("targetLanguage", targetLanguage);
 		
-		logger.info("Languages set - Source: {}, Target: {}", sourceLanguage, targetLanguage);
+		logger.info("WebSocket connected - Source: {}, Target: {} (session: {})", sourceLanguage, targetLanguage, session.getId());
 		session.sendMessage(new TextMessage("{\"status\": \"connected\", \"message\": \"Ready to transcribe\"}"));
 	}
 
@@ -134,14 +141,18 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 			sessionData.put("transcriptionStarted", true);
 			sessionData.put("chunkCount", 0);
 			sessionData.put("audioQueue", new LinkedBlockingQueue<byte[]>());
-			logger.info("Starting transcription for session: {}", session.getId());
+			logger.info("Starting transcription for session: {} with source language: {}", session.getId(), 
+				sessionData.get("sourceLanguage"));
 			startTranscription(session);
 		}
 		
 		// Queue audio for transcription
 		BlockingQueue<byte[]> queue = (BlockingQueue<byte[]>) sessionData.get("audioQueue");
 		if (queue != null) {
-			queue.offer(audioBytes);
+			boolean offered = queue.offer(audioBytes);
+			logger.debug("Audio chunk queued (size: {}, offered: {})", audioBytes.length, offered);
+		} else {
+			logger.warn("Audio queue is null for session: {}", session.getId());
 		}
 		
 		int chunkCount = (Integer) sessionData.get("chunkCount") + 1;
@@ -200,8 +211,12 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 			try {
 				logger.info("AWS Transcribe Streaming started for session: {} with languages: {} -> {}", session.getId(), sourceLanguage, targetLanguage);
 				
+				// Small delay to allow audio to start queuing
+				Thread.sleep(50);
+				
 				// Map language code to AWS language code
 				String awsLanguageCode = getAwsLanguageCode(sourceLanguage);
+				logger.debug("AWS Language Code: {}", awsLanguageCode);
 				
 				// Create AWS request
 				StartStreamTranscriptionRequest request = StartStreamTranscriptionRequest.builder()
@@ -212,15 +227,18 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 				
 				// Create audio publisher
 				AudioPublisher audioPublisher = new AudioPublisher(audioQueue);
+				logger.debug("AudioPublisher created");
 				
 				// Create response handler
 				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session, translateClient, sourceLanguage, targetLanguage);
+				logger.debug("ResponseHandler created");
 				
 				// Call AWS Transcribe Streaming
+				logger.info("Starting AWS Transcribe stream");
 				transcribeClient.startStreamTranscription(request, audioPublisher, responseHandler)
 						.whenComplete((response, error) -> {
 							if (error != null) {
-								logger.error("Transcription failed: {}", error.getMessage());
+								logger.error("Transcription failed: {}", error.getMessage(), error);
 								try {
 									session.sendMessage(new TextMessage("{\"error\": \"" + error.getMessage() + "\"}"));
 								} catch (Exception e) {
@@ -344,6 +362,9 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 	private final String sourceLanguage;
 	private final String targetLanguage;
 	private static final Logger logger = LoggerFactory.getLogger(TranscriptionResponseHandler.class);
+	private String lastPartialTranscript = "";
+	private long lastPartialTime = 0;
+	private final long PAUSE_THRESHOLD_MS = 1000; // Send partial results after 1 second of silence
 
 	public TranscriptionResponseHandler(WebSocketSession session, TranslateClient translateClient, String sourceLanguage, String targetLanguage) {
 		this.session = session;
@@ -383,44 +404,41 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 						Result result = transcript.results().get(i);
 						logger.info("Result {}: isPartial={}, alternatives={}", i, result.isPartial(), result.alternatives().size());
 						
-						if (!result.isPartial()) {
-							logger.info("Processing final result {}", i);
-							for (int j = 0; j < result.alternatives().size(); j++) {
-								Alternative alternative = result.alternatives().get(j);
-								String transcriptText = alternative.transcript();
-								logger.info("Alternative {}: {}", j, transcriptText);
+						// Process both partial and final results
+						for (int j = 0; j < result.alternatives().size(); j++) {
+							Alternative alternative = result.alternatives().get(j);
+							String transcriptText = alternative.transcript();
+							
+							if (result.isPartial()) {
+								// For partial results, track them and check if there's a pause
+								lastPartialTranscript = transcriptText;
+								long currentTime = System.currentTimeMillis();
+								
+								// If enough time has passed since last update, treat as pause
+								if (lastPartialTime > 0 && (currentTime - lastPartialTime) > PAUSE_THRESHOLD_MS) {
+									if (!transcriptText.isEmpty()) {
+										logger.info("Pause detected, translating partial result: {}", transcriptText);
+										translateAndSend(transcriptText, 0.8); // Lower confidence for partial
+									}
+								}
+								lastPartialTime = currentTime;
+								logger.debug("Partial result {}: {}", j, transcriptText);
+							} else {
+								// Final result - always translate and send
+								logger.info("Processing final result {}", i);
 								
 								double confidence = alternative.items().stream()
 										.mapToDouble(item -> item.confidence() != null ? item.confidence() : 1.0)
 										.average()
 										.orElse(1.0);
 								
-								logger.info("Confidence: {}, Session open: {}", confidence, session.isOpen());
+								logger.info("Final result: {}, Confidence: {}", transcriptText, confidence);
+								translateAndSend(transcriptText, confidence);
 								
-								try {
-									if (session.isOpen()) {
-										// Translate to target language
-										TranslateTextRequest translateRequest = TranslateTextRequest.builder()
-												.text(transcriptText)
-												.sourceLanguageCode(sourceLanguage)
-												.targetLanguageCode(targetLanguage)
-												.build();
-										
-										String translatedText = translateClient.translateText(translateRequest).translatedText();
-										logger.info("Translated ({}->{}): {} -> {}", sourceLanguage, targetLanguage, transcriptText, translatedText);
-										
-										String jsonResponse = "{\"transcript\": \"" + escapeJson(transcriptText) + "\", \"translation\": \"" + escapeJson(translatedText) + "\", \"confidence\": " + confidence + "}";
-										session.sendMessage(new TextMessage(jsonResponse));
-										logger.info("Sent transcript with translation");
-									} else {
-										logger.warn("Session not open, cannot send transcript");
-									}
-								} catch (Exception e) {
-									logger.error("Error sending transcript", e);
-								}
+								// Reset partial tracking
+								lastPartialTranscript = "";
+								lastPartialTime = 0;
 							}
-						} else {
-							logger.debug("Skipping partial result {}", i);
 						}
 					}
 				} else {
@@ -463,6 +481,30 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 			}
 		} catch (Exception e) {
 			logger.error("Error sending completion message", e);
+		}
+	}
+
+	private void translateAndSend(String transcriptText, double confidence) {
+		try {
+			if (session.isOpen() && !transcriptText.isEmpty()) {
+				// Translate to target language
+				TranslateTextRequest translateRequest = TranslateTextRequest.builder()
+						.text(transcriptText)
+						.sourceLanguageCode(sourceLanguage)
+						.targetLanguageCode(targetLanguage)
+						.build();
+				
+				String translatedText = translateClient.translateText(translateRequest).translatedText();
+				logger.info("Translated ({}->{}): {} -> {}", sourceLanguage, targetLanguage, transcriptText, translatedText);
+				
+				String jsonResponse = "{\"transcript\": \"" + escapeJson(transcriptText) + "\", \"translation\": \"" + escapeJson(translatedText) + "\", \"confidence\": " + confidence + "}";
+				session.sendMessage(new TextMessage(jsonResponse));
+				logger.info("Sent transcript with translation");
+			} else if (!session.isOpen()) {
+				logger.warn("Session not open, cannot send transcript");
+			}
+		} catch (Exception e) {
+			logger.error("Error sending transcript", e);
 		}
 	}
 
