@@ -307,12 +307,12 @@
             <div class="transcription-label">Live Transcription</div>
             <div class="transcription-box">
                 <div class="transcription-column">
-                    <div class="transcription-column-header">English</div>
-                    <div id="transcriptionBoxEN" style="flex: 1; overflow-y: auto;"></div>
+                    <div class="transcription-column-header" id="sourceLanguageHeader">English</div>
+                    <div id="transcriptionBoxSource" style="flex: 1; overflow-y: auto;"></div>
                 </div>
                 <div class="transcription-column">
-                    <div class="transcription-column-header">Русский</div>
-                    <div id="transcriptionBoxRU" style="flex: 1; overflow-y: auto;"></div>
+                    <div class="transcription-column-header" id="targetLanguageHeader">Русский</div>
+                    <div id="transcriptionBoxTarget" style="flex: 1; overflow-y: auto;"></div>
                 </div>
             </div>
         </div>
@@ -336,12 +336,32 @@
                 <div class="language-group">
                     <select id="sourceLanguage">
                         <option value="en">English</option>
+                        <option value="es">Español</option>
+                        <option value="fr">Français</option>
+                        <option value="de">Deutsch</option>
+                        <option value="it">Italiano</option>
+                        <option value="pt">Português</option>
                         <option value="ru">Русский</option>
+                        <option value="zh">中文</option>
+                        <option value="ja">日本語</option>
+                        <option value="ko">한국어</option>
+                        <option value="ar">العربية</option>
+                        <option value="hi">हिन्दी</option>
                     </select>
                     <button class="swap-button" onclick="swapLanguages()">⇄</button>
                     <select id="targetLanguage">
                         <option value="ru">Русский</option>
                         <option value="en">English</option>
+                        <option value="es">Español</option>
+                        <option value="fr">Français</option>
+                        <option value="de">Deutsch</option>
+                        <option value="it">Italiano</option>
+                        <option value="pt">Português</option>
+                        <option value="zh">中文</option>
+                        <option value="ja">日本語</option>
+                        <option value="ko">한국어</option>
+                        <option value="ar">العربية</option>
+                        <option value="hi">हिन्दी</option>
                     </select>
                 </div>
             </div>
@@ -359,16 +379,18 @@
                 // Request microphone access
                 mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
                 
-                // Clear previous content
-                document.getElementById('transcriptionBoxEN').innerHTML = '';
-                document.getElementById('transcriptionBoxRU').innerHTML = '';
+                // Clear previous content and update headers
+                document.getElementById('transcriptionBoxSource').innerHTML = '';
+                document.getElementById('transcriptionBoxTarget').innerHTML = '';
                 fullTranscript = '';
                 updateStats();
+                updateColumnHeaders();
                 
-                // Initialize WebSocket connection with selected language
+                // Initialize WebSocket connection with selected languages
                 const sourceLanguage = document.getElementById('sourceLanguage').value;
+                const targetLanguage = document.getElementById('targetLanguage').value;
                 const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-                ws = new WebSocket(protocol + '//' + window.location.host + '/ws/transcribe/' + sourceLanguage);
+                ws = new WebSocket(protocol + '//' + window.location.host + '/ws/transcribe/' + sourceLanguage + '/' + targetLanguage);
                 ws.binaryType = 'arraybuffer';
                 
                 ws.onopen = () => {
@@ -465,35 +487,35 @@
         function addTranscriptSegment(text, confidence, translation) {
             fullTranscript += text + ' ';
             
-            // Add to English column
-            const enBox = document.getElementById('transcriptionBoxEN');
-            const enSegment = document.createElement('div');
-            enSegment.className = 'transcript-segment';
+            // Add to source language column
+            const sourceBox = document.getElementById('transcriptionBoxSource');
+            const sourceSegment = document.createElement('div');
+            sourceSegment.className = 'transcript-segment';
             
             let html = text;
             if (confidence) {
                 html += `<div class="confidence">Confidence: ${(confidence * 100).toFixed(1)}%</div>`;
             }
             
-            enSegment.innerHTML = html;
-            enBox.appendChild(enSegment);
+            sourceSegment.innerHTML = html;
+            sourceBox.appendChild(sourceSegment);
             
             // Scroll to bottom
             setTimeout(() => {
-                enBox.scrollTop = enBox.scrollHeight;
+                sourceBox.scrollTop = sourceBox.scrollHeight;
             }, 0);
             
-            // Add to Russian column
+            // Add to target language column
             if (translation) {
-                const ruBox = document.getElementById('transcriptionBoxRU');
-                const ruSegment = document.createElement('div');
-                ruSegment.className = 'transcript-segment';
-                ruSegment.innerHTML = translation;
-                ruBox.appendChild(ruSegment);
+                const targetBox = document.getElementById('transcriptionBoxTarget');
+                const targetSegment = document.createElement('div');
+                targetSegment.className = 'transcript-segment';
+                targetSegment.innerHTML = translation;
+                targetBox.appendChild(targetSegment);
                 
                 // Scroll to bottom
                 setTimeout(() => {
-                    ruBox.scrollTop = ruBox.scrollHeight;
+                    targetBox.scrollTop = targetBox.scrollHeight;
                 }, 0);
             }
             
@@ -540,15 +562,25 @@
         }
 
         function updateColumnHeaders() {
-            const sourceMap = { 'en': 'English', 'ru': 'Русский' };
+            const sourceMap = {
+                'en': 'English',
+                'es': 'Español',
+                'fr': 'Français',
+                'de': 'Deutsch',
+                'it': 'Italiano',
+                'pt': 'Português',
+                'ru': 'Русский',
+                'zh': '中文',
+                'ja': '日本語',
+                'ko': '한국어',
+                'ar': 'العربية',
+                'hi': 'हिन्दी'
+            };
             const source = document.getElementById('sourceLanguage').value;
             const target = document.getElementById('targetLanguage').value;
             
-            const headers = document.querySelectorAll('.transcription-column-header');
-            if (headers.length >= 2) {
-                headers[0].textContent = sourceMap[source];
-                headers[1].textContent = sourceMap[target];
-            }
+            document.getElementById('sourceLanguageHeader').textContent = sourceMap[source];
+            document.getElementById('targetLanguageHeader').textContent = sourceMap[target];
         }
 
         document.getElementById('sourceLanguage').addEventListener('change', updateColumnHeaders);

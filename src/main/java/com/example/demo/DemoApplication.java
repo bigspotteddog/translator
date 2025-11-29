@@ -73,8 +73,7 @@ class WebSocketConfig implements WebSocketConfigurer {
 
 	@Override
 	public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-		registry.addHandler(transcribeHandler, "/ws/transcribe/en").setAllowedOrigins("*");
-		registry.addHandler(transcribeHandler, "/ws/transcribe/ru").setAllowedOrigins("*");
+		registry.addHandler(transcribeHandler, "/ws/transcribe/**").setAllowedOrigins("*");
 	}
 }
 
@@ -94,12 +93,29 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 	public void afterConnectionEstablished(WebSocketSession session) throws Exception {
 		logger.info("WebSocket connection established: {}", session.getId());
 		
-		// Extract language from request path (e.g., /ws/transcribe/en or /ws/transcribe/ru)
+		// Extract languages from request path (e.g., /ws/transcribe/en/ru or /ws/transcribe/ru/en)
 		String path = session.getUri().getPath();
-		String language = path.endsWith("/ru") ? "ru" : "en";
-		session.getAttributes().put("sourceLanguage", language);
+		logger.debug("WebSocket path: {}", path);
 		
-		logger.info("Language set to: {}", language);
+		String sourceLanguage = "en";
+		String targetLanguage = "ru";
+		
+		// Path format: /ws/transcribe/sourceLanguage/targetLanguage
+		if (path != null) {
+			String[] parts = path.split("/");
+			// parts[0] = "", parts[1] = "ws", parts[2] = "transcribe", parts[3] = source, parts[4] = target
+			if (parts.length > 3) {
+				sourceLanguage = parts[3];
+			}
+			if (parts.length > 4) {
+				targetLanguage = parts[4];
+			}
+		}
+		
+		session.getAttributes().put("sourceLanguage", sourceLanguage);
+		session.getAttributes().put("targetLanguage", targetLanguage);
+		
+		logger.info("Languages set - Source: {}, Target: {}", sourceLanguage, targetLanguage);
 		session.sendMessage(new TextMessage("{\"status\": \"connected\", \"message\": \"Ready to transcribe\"}"));
 	}
 
@@ -177,18 +193,15 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 
 	private void startTranscription(WebSocketSession session) {
 		BlockingQueue<byte[]> audioQueue = (BlockingQueue<byte[]>) session.getAttributes().get("audioQueue");
-		String lang = (String) session.getAttributes().get("sourceLanguage");
-		if (lang == null) {
-			lang = "en";
-		}
-		final String sourceLanguage = lang;
+		String sourceLanguage = (String) session.getAttributes().getOrDefault("sourceLanguage", "en");
+		String targetLanguage = (String) session.getAttributes().getOrDefault("targetLanguage", "ru");
 		
 		new Thread(() -> {
 			try {
-				logger.info("AWS Transcribe Streaming started for session: {} with language: {}", session.getId(), sourceLanguage);
+				logger.info("AWS Transcribe Streaming started for session: {} with languages: {} -> {}", session.getId(), sourceLanguage, targetLanguage);
 				
 				// Map language code to AWS language code
-				String awsLanguageCode = sourceLanguage.equals("ru") ? "ru-RU" : "en-US";
+				String awsLanguageCode = getAwsLanguageCode(sourceLanguage);
 				
 				// Create AWS request
 				StartStreamTranscriptionRequest request = StartStreamTranscriptionRequest.builder()
@@ -201,7 +214,7 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 				AudioPublisher audioPublisher = new AudioPublisher(audioQueue);
 				
 				// Create response handler
-				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session, translateClient, sourceLanguage);
+				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session, translateClient, sourceLanguage, targetLanguage);
 				
 				// Call AWS Transcribe Streaming
 				transcribeClient.startStreamTranscription(request, audioPublisher, responseHandler)
@@ -235,6 +248,24 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 	private String escapeJson(String str) {
 		if (str == null) return "";
 		return str.replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r");
+	}
+
+	private String getAwsLanguageCode(String languageCode) {
+		switch (languageCode.toLowerCase()) {
+			case "en": return "en-US";
+			case "es": return "es-ES";
+			case "fr": return "fr-FR";
+			case "de": return "de-DE";
+			case "it": return "it-IT";
+			case "pt": return "pt-BR";
+			case "ru": return "ru-RU";
+			case "zh": return "zh-CN";
+			case "ja": return "ja-JP";
+			case "ko": return "ko-KR";
+			case "ar": return "ar-AE";
+			case "hi": return "hi-IN";
+			default: return "en-US";
+		}
 	}
 }
 
@@ -311,12 +342,14 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 	private final WebSocketSession session;
 	private final TranslateClient translateClient;
 	private final String sourceLanguage;
+	private final String targetLanguage;
 	private static final Logger logger = LoggerFactory.getLogger(TranscriptionResponseHandler.class);
 
-	public TranscriptionResponseHandler(WebSocketSession session, TranslateClient translateClient, String sourceLanguage) {
+	public TranscriptionResponseHandler(WebSocketSession session, TranslateClient translateClient, String sourceLanguage, String targetLanguage) {
 		this.session = session;
 		this.translateClient = translateClient;
 		this.sourceLanguage = sourceLanguage;
+		this.targetLanguage = targetLanguage;
 	}
 
 	@Override
@@ -366,8 +399,7 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 								
 								try {
 									if (session.isOpen()) {
-										// Translate based on source language
-										String targetLanguage = sourceLanguage.equals("en") ? "ru" : "en";
+										// Translate to target language
 										TranslateTextRequest translateRequest = TranslateTextRequest.builder()
 												.text(transcriptText)
 												.sourceLanguageCode(sourceLanguage)
