@@ -375,7 +375,12 @@
         <div class="settings">
             <div class="checkbox-item">
                 <input type="checkbox" id="enableSpeech" checked>
-                <label for="enableSpeech">Speak translated conversation</label>
+                <label for="enableSpeech">Play audio as translated</label>
+            </div>
+            
+            <div class="checkbox-item">
+                <input type="checkbox" id="skipSynthesis" onchange="toggleSkipSynthesis()">
+                <label for="skipSynthesis">Skip audio</label>
             </div>
             
             <div class="setting-item">
@@ -423,6 +428,7 @@
         let audioQueue = [];
         let isPlayingAudio = false;
         let recordedAudioSegments = [];
+        let skipNextSynthesis = false;
 
         async function startRecording() {
             try {
@@ -434,6 +440,9 @@
                  document.getElementById('transcriptionBoxTarget').innerHTML = '';
                  fullTranscript = '';
                  recordedAudioSegments = [];
+                 currentPlayIndex = 0;
+                 skipNextSynthesis = false;
+                 document.getElementById('skipSynthesis').checked = false;
                  updateStats();
                  updateColumnHeaders();
                 
@@ -459,8 +468,11 @@
                     // Handle binary audio messages from Polly
                     if (event.data instanceof ArrayBuffer) {
                         console.log('Received binary audio message: ' + event.data.byteLength + ' bytes');
+                        // Always store audio for replay
+                        storeAudio(event.data);
+                        // Play immediately if checkbox is checked
                         if (document.getElementById('enableSpeech').checked) {
-                            queueAudio(event.data);
+                            playNextAudio();
                         }
                     } else {
                         // Handle text messages (transcription/translation)
@@ -606,22 +618,23 @@
             targetSegment.style.alignItems = 'center';
         }
 
-        function queueAudio(arrayBuffer) {
-            audioQueue.push(arrayBuffer);
+        function storeAudio(arrayBuffer) {
             recordedAudioSegments.push(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
-            playNextAudio();
+            console.log('Audio segment stored for replay. Total segments: ' + recordedAudioSegments.length);
         }
 
+        let currentPlayIndex = 0;
+
         function playNextAudio() {
-            if (isPlayingAudio || audioQueue.length === 0) {
+            if (isPlayingAudio || currentPlayIndex >= recordedAudioSegments.length) {
                 return;
             }
             
             isPlayingAudio = true;
-            const arrayBuffer = audioQueue.shift();
+            const blob = recordedAudioSegments[currentPlayIndex];
+            currentPlayIndex++;
             
             try {
-                const blob = new Blob([arrayBuffer], { type: 'audio/mpeg' });
                 const url = URL.createObjectURL(blob);
                 const audio = new Audio();
                 audio.src = url;
@@ -656,36 +669,10 @@
                 return;
             }
             
-            isPlayingAudio = true;
-            let currentSegmentIndex = 0;
-            
-            function playSegment() {
-                if (currentSegmentIndex >= recordedAudioSegments.length) {
-                    isPlayingAudio = false;
-                    showInfo('Replay completed.');
-                    return;
-                }
-                
-                const blob = recordedAudioSegments[currentSegmentIndex];
-                const url = URL.createObjectURL(blob);
-                const audio = new Audio();
-                audio.src = url;
-                
-                audio.onended = () => {
-                    currentSegmentIndex++;
-                    playSegment();
-                };
-                
-                audio.onerror = () => {
-                    console.error('Error playing segment');
-                    currentSegmentIndex++;
-                    playSegment();
-                };
-                
-                audio.play();
-            }
-            
-            playSegment();
+            // Reset to beginning and play all
+            currentPlayIndex = 0;
+            playNextAudio();
+            showInfo('Playing full replay...');
         }
 
         function clearRecordedAudio() {
@@ -752,6 +739,21 @@
             
             document.getElementById('sourceLanguageHeader').textContent = sourceMap[source];
             document.getElementById('targetLanguageHeader').textContent = sourceMap[target];
+        }
+
+        function toggleSkipSynthesis() {
+            skipNextSynthesis = document.getElementById('skipSynthesis').checked;
+            
+            // Send skip synthesis message to backend
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send('skipSynthesis:' + skipNextSynthesis);
+            }
+            
+            if (skipNextSynthesis) {
+                showInfo('Audio will be skipped for the next result');
+            } else {
+                showInfo('Audio will be generated for next results');
+            }
         }
 
         document.getElementById('sourceLanguage').addEventListener('change', updateColumnHeaders);

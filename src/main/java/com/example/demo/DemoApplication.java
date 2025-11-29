@@ -205,6 +205,10 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 					logger.error("Error closing session", e);
 				}
 			}).start();
+		} else if (payload.startsWith("skipSynthesis:")) {
+			boolean skip = Boolean.parseBoolean(payload.substring("skipSynthesis:".length()));
+			session.getAttributes().put("skipNextSynthesis", skip);
+			logger.info("Skip next synthesis: {} for session: {}", skip, session.getId());
 		}
 	}
 
@@ -586,6 +590,9 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 	private void translateAndSend(String transcriptText, double confidence, boolean shouldSynthesize) {
 		try {
 			if (session.isOpen() && !transcriptText.isEmpty()) {
+				// Check if this synthesis should be skipped
+				boolean skipSynthesis = (boolean) session.getAttributes().getOrDefault("skipNextSynthesis", false);
+				
 				// Translate to target language
 				TranslateTextRequest translateRequest = TranslateTextRequest.builder()
 						.text(transcriptText)
@@ -600,9 +607,15 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 				session.sendMessage(new TextMessage(jsonResponse));
 				logger.info("Sent transcript with translation");
 				
-				// Synthesize audio from translated text only if requested
-				if (shouldSynthesize) {
+				// Synthesize audio from translated text only if requested and not skipped
+				if (shouldSynthesize && !skipSynthesis) {
 					synthesizeSpeech(translatedText);
+				}
+				
+				// Reset skip synthesis flag after processing
+				if (skipSynthesis) {
+					session.getAttributes().put("skipNextSynthesis", false);
+					logger.info("Skip synthesis flag reset for session: {}", session.getId());
 				}
 			} else if (!session.isOpen()) {
 				logger.warn("Session not open, cannot send transcript");
