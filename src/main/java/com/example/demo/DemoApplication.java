@@ -314,11 +314,13 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 
 	@Override
 	public void handleTransportError(WebSocketSession session, Throwable exception) throws Exception {
-		logger.error("Transport error on session {}: {}", session.getId(), exception.getMessage());
+		logger.debug("Transport error on session {}: {}", session.getId(), exception.getMessage());
 		try {
-			session.sendMessage(new TextMessage("{\"error\": \"" + exception.getMessage() + "\"}"));
+			if (session.isOpen()) {
+				session.sendMessage(new TextMessage("{\"error\": \"" + exception.getMessage() + "\"}"));
+			}
 		} catch (Exception e) {
-			logger.error("Error sending error message", e);
+			logger.debug("Error sending error message (session may be closed)", e);
 		}
 	}
 

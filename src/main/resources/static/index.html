@@ -682,6 +682,10 @@
         function storeAudio(arrayBuffer) {
             recordedAudioSegments.push(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
             console.log('Audio segment stored for replay. Total segments: ' + recordedAudioSegments.length);
+            
+            // Enable replay and clear buttons when audio is received
+            document.getElementById('replayBtn').disabled = false;
+            document.getElementById('clearBtn').disabled = false;
         }
 
         let currentPlayIndex = 0;
