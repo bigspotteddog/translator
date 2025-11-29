@@ -77,6 +77,26 @@
             box-shadow: 0 10px 20px rgba(244, 67, 54, 0.4);
         }
 
+        .btn-replay {
+            background: #4caf50;
+            color: white;
+        }
+
+        .btn-replay:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(76, 175, 80, 0.4);
+        }
+
+        .btn-clear {
+            background: #ff9800;
+            color: white;
+        }
+
+        .btn-clear:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(255, 152, 0, 0.4);
+        }
+
         button:disabled {
             opacity: 0.5;
             cursor: not-allowed;
@@ -316,6 +336,8 @@
         <div class="controls">
             <button class="btn-start" id="startBtn" onclick="startRecording()">Start Recording</button>
             <button class="btn-stop" id="stopBtn" onclick="stopRecording()" disabled>Stop Recording</button>
+            <button class="btn-replay" id="replayBtn" onclick="replayConversation()" disabled>Replay Audio</button>
+            <button class="btn-clear" id="clearBtn" onclick="clearRecordedAudio()" disabled>Clear Audio</button>
         </div>
 
         <div class="status">
@@ -400,6 +422,7 @@
         let fullTranscript = '';
         let audioQueue = [];
         let isPlayingAudio = false;
+        let recordedAudioSegments = [];
 
         async function startRecording() {
             try {
@@ -407,11 +430,12 @@
                 mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
                 
                 // Clear previous content and update headers
-                document.getElementById('transcriptionBoxSource').innerHTML = '';
-                document.getElementById('transcriptionBoxTarget').innerHTML = '';
-                fullTranscript = '';
-                updateStats();
-                updateColumnHeaders();
+                 document.getElementById('transcriptionBoxSource').innerHTML = '';
+                 document.getElementById('transcriptionBoxTarget').innerHTML = '';
+                 fullTranscript = '';
+                 recordedAudioSegments = [];
+                 updateStats();
+                 updateColumnHeaders();
                 
                 // Initialize WebSocket connection with selected languages
                 const sourceLanguage = document.getElementById('sourceLanguage').value;
@@ -425,6 +449,8 @@
                     isRecording = true;
                     document.getElementById('startBtn').disabled = true;
                     document.getElementById('stopBtn').disabled = false;
+                    document.getElementById('replayBtn').disabled = true;
+                    document.getElementById('clearBtn').disabled = true;
                     clearMessages();
                     startWebAudioCapture();
                 };
@@ -508,6 +534,8 @@
             
             document.getElementById('startBtn').disabled = false;
             document.getElementById('stopBtn').disabled = true;
+            document.getElementById('replayBtn').disabled = recordedAudioSegments.length === 0;
+            document.getElementById('clearBtn').disabled = recordedAudioSegments.length === 0;
             updateStatus('disconnected', '⚪ Recording stopped');
             showInfo('Recording completed.');
         }
@@ -560,6 +588,7 @@
 
         function queueAudio(arrayBuffer) {
             audioQueue.push(arrayBuffer);
+            recordedAudioSegments.push(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
             playNextAudio();
         }
 
@@ -594,6 +623,54 @@
                 isPlayingAudio = false;
                 playNextAudio();
             }
+        }
+
+        function replayConversation() {
+            if (recordedAudioSegments.length === 0) {
+                showError('No recorded audio to replay.');
+                return;
+            }
+            
+            if (isPlayingAudio) {
+                showError('Already playing audio. Wait for playback to finish.');
+                return;
+            }
+            
+            isPlayingAudio = true;
+            let currentSegmentIndex = 0;
+            
+            function playSegment() {
+                if (currentSegmentIndex >= recordedAudioSegments.length) {
+                    isPlayingAudio = false;
+                    showInfo('Replay completed.');
+                    return;
+                }
+                
+                const blob = recordedAudioSegments[currentSegmentIndex];
+                const url = URL.createObjectURL(blob);
+                const audio = new Audio();
+                audio.src = url;
+                
+                audio.onended = () => {
+                    currentSegmentIndex++;
+                    playSegment();
+                };
+                
+                audio.onerror = () => {
+                    console.error('Error playing segment');
+                    currentSegmentIndex++;
+                    playSegment();
+                };
+                
+                audio.play();
+            }
+            
+            playSegment();
+        }
+
+        function clearRecordedAudio() {
+            recordedAudioSegments = [];
+            showInfo('Recorded audio cleared.');
         }
 
         function updateStats() {
