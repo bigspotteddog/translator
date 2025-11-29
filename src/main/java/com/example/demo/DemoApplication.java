@@ -35,6 +35,8 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
@@ -378,6 +380,9 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 	private final String targetLanguage;
 	private static final Logger logger = LoggerFactory.getLogger(TranscriptionResponseHandler.class);
 	private StringBuilder textBuffer = new StringBuilder();
+	private volatile long lastResultTimestamp = System.currentTimeMillis();
+	private ScheduledExecutorService pauseDetector;
+	private static final long PAUSE_THRESHOLD_MS = 1500; // 1.5 seconds of silence
 
 	public TranscriptionResponseHandler(WebSocketSession session, TranslateClient translateClient, PollyClient pollyClient, String sourceLanguage, String targetLanguage) {
 		this.session = session;
@@ -386,6 +391,10 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 		this.sourceLanguage = sourceLanguage;
 		this.targetLanguage = targetLanguage;
 		logger.info("TranscriptionResponseHandler initialized");
+		
+		// Start pause detector
+		pauseDetector = Executors.newScheduledThreadPool(1);
+		pauseDetector.scheduleAtFixedRate(this::checkForPause, PAUSE_THRESHOLD_MS, 500, TimeUnit.MILLISECONDS);
 	}
 
 	@Override
@@ -424,6 +433,9 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 							String transcriptText = alternative.transcript();
 							
 							if (!transcriptText.isEmpty() && !result.isPartial()) {
+								// Update timestamp for pause detection
+								lastResultTimestamp = System.currentTimeMillis();
+								
 								// Buffer final results and check for sentence boundaries
 								synchronized(textBuffer) {
 									if (textBuffer.length() > 0) {
@@ -470,6 +482,9 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 	@Override
 	public void complete() {
 		logger.info("Transcription completed");
+		
+		// Shutdown pause detector
+		shutdownPauseDetector();
 		
 		// Process any remaining text in buffer
 		synchronized(textBuffer) {
@@ -522,6 +537,49 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 			
 			// Translate and synthesize the complete sentence(s)
 			translateAndSend(completeSentences, 1.0, true);
+		}
+	}
+
+	private void checkForPause() {
+		long timeSinceLastResult = System.currentTimeMillis() - lastResultTimestamp;
+		
+		// If we have buffered text and pause threshold exceeded, process the buffer
+		if (timeSinceLastResult >= PAUSE_THRESHOLD_MS) {
+			synchronized(textBuffer) {
+				if (textBuffer.length() > 0) {
+					String bufferedText = textBuffer.toString().trim();
+					
+					// Only process if we haven't already processed it as a sentence
+					// Check if it ends with punctuation (sentence) - if not, it's a pause
+					boolean endsWithPunctuation = bufferedText.endsWith(".") || 
+												  bufferedText.endsWith("!") || 
+												  bufferedText.endsWith("?");
+					
+					if (!endsWithPunctuation) {
+						logger.info("Pause detected after {} ms, processing buffered text: {}", timeSinceLastResult, bufferedText);
+						String processText = bufferedText;
+						textBuffer.setLength(0);
+						lastResultTimestamp = System.currentTimeMillis(); // Reset timer
+						
+						// Process the buffered text
+						translateAndSend(processText, 1.0, true);
+					}
+				}
+			}
+		}
+	}
+
+	private void shutdownPauseDetector() {
+		if (pauseDetector != null) {
+			pauseDetector.shutdown();
+			try {
+				if (!pauseDetector.awaitTermination(5, TimeUnit.SECONDS)) {
+					pauseDetector.shutdownNow();
+				}
+			} catch (InterruptedException e) {
+				pauseDetector.shutdownNow();
+				Thread.currentThread().interrupt();
+			}
 		}
 	}
 
