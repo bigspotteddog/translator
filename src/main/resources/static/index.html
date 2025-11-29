@@ -225,6 +225,59 @@
             font-size: 14px;
         }
 
+        .text-input-section {
+            margin-top: 30px;
+            padding-top: 20px;
+            border-top: 1px solid #eee;
+        }
+
+        .text-input-label {
+            font-weight: 600;
+            color: #333;
+            margin-bottom: 10px;
+            font-size: 14px;
+        }
+
+        .text-input-group {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 15px;
+        }
+
+        #pasteTextArea {
+            flex: 1;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            font-size: 14px;
+            min-height: 60px;
+            resize: vertical;
+        }
+
+        .btn-translate {
+            background: #2196f3;
+            color: white;
+            padding: 12px 20px;
+            border: none;
+            border-radius: 6px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            align-self: flex-start;
+        }
+
+        .btn-translate:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(33, 150, 243, 0.4);
+        }
+
+        .btn-translate:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
         .settings {
             margin-top: 30px;
             padding-top: 20px;
@@ -369,6 +422,14 @@
             <div class="stat">
                 <div class="stat-value" id="wordCount">0</div>
                 <div class="stat-label">Words</div>
+            </div>
+        </div>
+
+        <div class="text-input-section">
+            <div class="text-input-label">Translate Text Directly</div>
+            <div class="text-input-group">
+                <textarea id="pasteTextArea" placeholder="Paste text here to translate without recording..."></textarea>
+                <button class="btn-translate" id="translateBtn" onclick="translatePastedText()">Translate</button>
             </div>
         </div>
 
@@ -708,6 +769,92 @@
 
         function clearMessages() {
             document.getElementById('messageBox').innerHTML = '';
+        }
+
+        function ensureWebSocketConnected(callback) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                // Already connected
+                callback();
+                return;
+            }
+            
+            // Establish WebSocket connection if needed
+            const source = document.getElementById('sourceLanguage').value;
+            const target = document.getElementById('targetLanguage').value;
+            const wsUrl = 'ws://' + window.location.host + '/ws/transcribe/' + source + '/' + target;
+            
+            try {
+                ws = new WebSocket(wsUrl);
+                ws.binaryType = 'arraybuffer';
+                
+                ws.onopen = () => {
+                    console.log('WebSocket connected for translation');
+                    callback();
+                };
+                
+                ws.onerror = (error) => {
+                    console.error('WebSocket error:', error);
+                    showError('Failed to establish connection for translation.');
+                };
+                
+                ws.onmessage = (event) => {
+                    // Handle binary audio messages from Polly
+                    if (event.data instanceof ArrayBuffer) {
+                        console.log('Received binary audio message: ' + event.data.byteLength + ' bytes');
+                        // Always store audio for replay
+                        storeAudio(event.data);
+                        // Play immediately if checkbox is checked
+                        if (document.getElementById('enableSpeech').checked) {
+                            playNextAudio();
+                        }
+                    } else {
+                        // Handle text messages (translation)
+                        try {
+                            const data = JSON.parse(event.data);
+                            
+                            if (data.transcript && data.translation) {
+                                addTranscriptSegment(data.transcript, data.confidence, data.translation);
+                            } else if (data.status === 'completed') {
+                                console.log('Translation completed');
+                            }
+                        } catch (e) {
+                            console.error('Error parsing message:', e);
+                        }
+                    }
+                };
+                
+                ws.onclose = () => {
+                    console.log('WebSocket closed');
+                };
+            } catch (error) {
+                console.error('WebSocket connection error:', error);
+                showError('Failed to connect for translation.');
+            }
+        }
+
+        function translatePastedText() {
+            const textArea = document.getElementById('pasteTextArea');
+            const text = textArea.value.trim();
+            
+            if (!text) {
+                showError('Please paste some text to translate.');
+                return;
+            }
+            
+            // Ensure WebSocket is connected, then send translation request
+            ensureWebSocketConnected(() => {
+                // Sync the skip synthesis flag with backend before translating
+                const skipSynthesis = document.getElementById('skipSynthesis').checked;
+                ws.send('skipSynthesis:' + skipSynthesis);
+                
+                // Send the translation request
+                ws.send('translate:' + text);
+                console.log('Sent text for translation: ' + text);
+                showInfo('Translating: ' + text.substring(0, 50) + (text.length > 50 ? '...' : ''));
+                
+                // Clear the textarea
+                textArea.value = '';
+            });
         }
 
         function swapLanguages() {

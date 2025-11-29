@@ -110,6 +110,98 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 		this.translateClient = translateClient;
 		this.pollyClient = pollyClient;
 	}
+	
+	private void directTranslateAndSend(WebSocketSession session, String transcriptText, double confidence, boolean shouldSynthesize) {
+		try {
+			if (session.isOpen() && !transcriptText.isEmpty()) {
+				String sourceLanguage = (String) session.getAttributes().getOrDefault("sourceLanguage", "en");
+				String targetLanguage = (String) session.getAttributes().getOrDefault("targetLanguage", "ru");
+				
+				// Check if this synthesis should be skipped
+				boolean skipSynthesis = (boolean) session.getAttributes().getOrDefault("skipNextSynthesis", false);
+				
+				// Translate to target language
+				TranslateTextRequest translateRequest = TranslateTextRequest.builder()
+						.text(transcriptText)
+						.sourceLanguageCode(sourceLanguage)
+						.targetLanguageCode(targetLanguage)
+						.build();
+				
+				String translatedText = translateClient.translateText(translateRequest).translatedText();
+				logger.info("Translated ({}->{}): {} -> {}", sourceLanguage, targetLanguage, transcriptText, translatedText);
+				
+				String jsonResponse = "{\"transcript\": \"" + escapeJson(transcriptText) + "\", \"translation\": \"" + escapeJson(translatedText) + "\", \"confidence\": " + confidence + "}";
+				session.sendMessage(new TextMessage(jsonResponse));
+				logger.info("Sent transcript with translation");
+				
+				// Synthesize audio from translated text only if requested and not skipped
+				if (shouldSynthesize && !skipSynthesis) {
+					directSynthesizeSpeech(session, targetLanguage, translatedText);
+				}
+				
+				// Reset skip synthesis flag after processing
+				if (skipSynthesis) {
+					session.getAttributes().put("skipNextSynthesis", false);
+					logger.info("Skip synthesis flag reset for session: {}", session.getId());
+				}
+			} else if (!session.isOpen()) {
+				logger.warn("Session not open, cannot send transcript");
+			}
+		} catch (Exception e) {
+			logger.error("Error sending transcript", e);
+		}
+	}
+	
+	private void directSynthesizeSpeech(WebSocketSession session, String targetLanguage, String translatedText) {
+		// Run in separate thread to avoid blocking
+		new Thread(() -> {
+			try {
+				String voiceId = getPollyVoiceId(targetLanguage);
+				logger.info("Starting Polly synthesis with voice: {} for text: {}", voiceId, translatedText);
+				
+				SynthesizeSpeechRequest synthesizeRequest = SynthesizeSpeechRequest.builder()
+						.text(translatedText)
+						.outputFormat(OutputFormat.MP3)
+						.voiceId(VoiceId.fromValue(voiceId))
+						.build();
+				
+				logger.info("Calling Polly synthesizeSpeech...");
+				byte[] audioBytes = pollyClient.synthesizeSpeech(synthesizeRequest).readAllBytes();
+				
+				logger.info("Synthesized audio: {} bytes", audioBytes.length);
+				
+				// Send audio as binary message
+				if (session.isOpen()) {
+					logger.info("Session is open, sending binary message with {} bytes", audioBytes.length);
+					BinaryMessage binaryMessage = new BinaryMessage(audioBytes);
+					session.sendMessage(binaryMessage);
+					logger.info("Sent synthesized audio to client");
+				} else {
+					logger.warn("Session is not open, cannot send audio");
+				}
+			} catch (Exception e) {
+				logger.error("Error synthesizing speech", e);
+			}
+		}).start();
+	}
+	
+	private String getPollyVoiceId(String languageCode) {
+		switch (languageCode.toLowerCase()) {
+			case "en": return "Joanna";
+			case "es": return "Lucia";
+			case "fr": return "Celine";
+			case "de": return "Hans";
+			case "it": return "Giorgio";
+			case "pt": return "Vitoria";
+			case "ru": return "Maxim";
+			case "zh": return "Zhiyu";
+			case "ja": return "Mizuki";
+			case "ko": return "Seoyeon";
+			case "ar": return "Zeina";
+			case "hi": return "Aditi";
+			default: return "Joanna";
+		}
+	}
 
 	@Override
 	public void afterConnectionEstablished(WebSocketSession session) throws Exception {
@@ -209,6 +301,14 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 			boolean skip = Boolean.parseBoolean(payload.substring("skipSynthesis:".length()));
 			session.getAttributes().put("skipNextSynthesis", skip);
 			logger.info("Skip next synthesis: {} for session: {}", skip, session.getId());
+		} else if (payload.startsWith("translate:")) {
+			String textToTranslate = payload.substring("translate:".length()).trim();
+			if (!textToTranslate.isEmpty()) {
+				logger.info("Direct text translation request for session: {}: {}", session.getId(), textToTranslate);
+				directTranslateAndSend(session, textToTranslate, 1.0, true);
+			} else {
+				logger.warn("Empty text received for translation in session: {}", session.getId());
+			}
 		}
 	}
 
