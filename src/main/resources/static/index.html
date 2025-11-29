@@ -224,6 +224,26 @@
             font-size: 14px;
         }
 
+        .checkbox-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 15px;
+            gap: 10px;
+        }
+
+        .checkbox-item input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+        }
+
+        .checkbox-item label {
+            flex: 1;
+            color: #666;
+            font-size: 14px;
+            cursor: pointer;
+        }
+
         .setting-item select {
             padding: 6px 10px;
             border: 1px solid #ddd;
@@ -331,6 +351,11 @@
         </div>
 
         <div class="settings">
+            <div class="checkbox-item">
+                <input type="checkbox" id="enableSpeech" checked>
+                <label for="enableSpeech">Speak translated conversation</label>
+            </div>
+            
             <div class="setting-item">
                 <label>Language Pair:</label>
                 <div class="language-group">
@@ -373,6 +398,8 @@
         let ws;
         let isRecording = false;
         let fullTranscript = '';
+        let audioQueue = [];
+        let isPlayingAudio = false;
 
         async function startRecording() {
             try {
@@ -403,17 +430,26 @@
                 };
                 
                 ws.onmessage = (event) => {
-                    const data = JSON.parse(event.data);
-                    
-                    if (data.status === 'connected') {
-                        updateStatus('connected', '🟢 Connected - Ready to send audio');
-                    } else if (data.status === 'streaming') {
-                        updateStatus('recording', '🔴 Streaming audio...');
-                    } else if (data.transcript) {
-                        addTranscriptSegment(data.transcript, data.confidence, data.translation);
-                    } else if (data.error) {
-                        showError('Transcription error: ' + data.error);
-                        updateStatus('error', '❌ Error: ' + data.error);
+                    // Handle binary audio messages from Polly
+                    if (event.data instanceof ArrayBuffer) {
+                        console.log('Received binary audio message: ' + event.data.byteLength + ' bytes');
+                        if (document.getElementById('enableSpeech').checked) {
+                            queueAudio(event.data);
+                        }
+                    } else {
+                        // Handle text messages (transcription/translation)
+                        const data = JSON.parse(event.data);
+                        
+                        if (data.status === 'connected') {
+                            updateStatus('connected', '🟢 Connected - Ready to send audio');
+                        } else if (data.status === 'streaming') {
+                            updateStatus('recording', '🔴 Streaming audio...');
+                        } else if (data.transcript) {
+                            addTranscriptSegment(data.transcript, data.confidence, data.translation);
+                        } else if (data.error) {
+                            showError('Transcription error: ' + data.error);
+                            updateStatus('error', '❌ Error: ' + data.error);
+                        }
                     }
                 };
                 
@@ -520,6 +556,44 @@
             }
             
             updateStats();
+        }
+
+        function queueAudio(arrayBuffer) {
+            audioQueue.push(arrayBuffer);
+            playNextAudio();
+        }
+
+        function playNextAudio() {
+            if (isPlayingAudio || audioQueue.length === 0) {
+                return;
+            }
+            
+            isPlayingAudio = true;
+            const arrayBuffer = audioQueue.shift();
+            
+            try {
+                const blob = new Blob([arrayBuffer], { type: 'audio/mpeg' });
+                const url = URL.createObjectURL(blob);
+                const audio = new Audio();
+                audio.src = url;
+                
+                audio.onended = () => {
+                    isPlayingAudio = false;
+                    playNextAudio(); // Play next audio in queue
+                };
+                
+                audio.onerror = () => {
+                    isPlayingAudio = false;
+                    playNextAudio(); // Skip to next on error
+                };
+                
+                audio.play();
+                console.log('Playing synthesized audio');
+            } catch (error) {
+                console.error('Error playing audio:', error);
+                isPlayingAudio = false;
+                playNextAudio();
+            }
         }
 
         function updateStats() {

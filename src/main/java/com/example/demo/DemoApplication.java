@@ -22,13 +22,17 @@ import software.amazon.awssdk.services.transcribestreaming.model.StartStreamTran
 import software.amazon.awssdk.services.translate.TranslateClient;
 import software.amazon.awssdk.services.translate.model.TranslateTextRequest;
 import software.amazon.awssdk.services.translate.model.TranslateTextResponse;
+import software.amazon.awssdk.services.polly.PollyClient;
+import software.amazon.awssdk.services.polly.model.SynthesizeSpeechRequest;
+import software.amazon.awssdk.services.polly.model.SynthesizeSpeechResponse;
+import software.amazon.awssdk.services.polly.model.OutputFormat;
+import software.amazon.awssdk.services.polly.model.VoiceId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.nio.ByteBuffer;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
@@ -56,6 +60,14 @@ public class DemoApplication {
 	public TranslateClient translateClient(
 			@Value("${aws.region:us-east-2}") String regionName) {
 		return TranslateClient.builder()
+				.region(Region.of(regionName))
+				.build();
+	}
+
+	@Bean
+	public PollyClient pollyClient(
+			@Value("${aws.region:us-east-2}") String regionName) {
+		return PollyClient.builder()
 				.region(Region.of(regionName))
 				.build();
 	}
@@ -89,10 +101,12 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 	private static final Logger logger = LoggerFactory.getLogger(AudioTranscribeStreamHandler.class);
 	private final TranscribeStreamingAsyncClient transcribeClient;
 	private final TranslateClient translateClient;
+	private final PollyClient pollyClient;
 
-	public AudioTranscribeStreamHandler(TranscribeStreamingAsyncClient transcribeClient, TranslateClient translateClient) {
+	public AudioTranscribeStreamHandler(TranscribeStreamingAsyncClient transcribeClient, TranslateClient translateClient, PollyClient pollyClient) {
 		this.transcribeClient = transcribeClient;
 		this.translateClient = translateClient;
+		this.pollyClient = pollyClient;
 	}
 
 	@Override
@@ -230,7 +244,7 @@ class AudioTranscribeStreamHandler extends AbstractWebSocketHandler {
 				logger.debug("AudioPublisher created");
 				
 				// Create response handler
-				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session, translateClient, sourceLanguage, targetLanguage);
+				TranscriptionResponseHandler responseHandler = new TranscriptionResponseHandler(session, translateClient, pollyClient, sourceLanguage, targetLanguage);
 				logger.debug("ResponseHandler created");
 				
 				// Call AWS Transcribe Streaming
@@ -359,18 +373,19 @@ class AudioPublisher implements Publisher<AudioStream> {
 class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHandler {
 	private final WebSocketSession session;
 	private final TranslateClient translateClient;
+	private final PollyClient pollyClient;
 	private final String sourceLanguage;
 	private final String targetLanguage;
 	private static final Logger logger = LoggerFactory.getLogger(TranscriptionResponseHandler.class);
-	private String lastPartialTranscript = "";
-	private long lastPartialTime = 0;
-	private final long PAUSE_THRESHOLD_MS = 1000; // Send partial results after 1 second of silence
+	private StringBuilder textBuffer = new StringBuilder();
 
-	public TranscriptionResponseHandler(WebSocketSession session, TranslateClient translateClient, String sourceLanguage, String targetLanguage) {
+	public TranscriptionResponseHandler(WebSocketSession session, TranslateClient translateClient, PollyClient pollyClient, String sourceLanguage, String targetLanguage) {
 		this.session = session;
 		this.translateClient = translateClient;
+		this.pollyClient = pollyClient;
 		this.sourceLanguage = sourceLanguage;
 		this.targetLanguage = targetLanguage;
+		logger.info("TranscriptionResponseHandler initialized");
 	}
 
 	@Override
@@ -402,42 +417,24 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 					
 					for (int i = 0; i < transcript.results().size(); i++) {
 						Result result = transcript.results().get(i);
-						logger.info("Result {}: isPartial={}, alternatives={}", i, result.isPartial(), result.alternatives().size());
+						logger.debug("Result {}: isPartial={}, alternatives={}", i, result.isPartial(), result.alternatives().size());
 						
-						// Process both partial and final results
 						for (int j = 0; j < result.alternatives().size(); j++) {
 							Alternative alternative = result.alternatives().get(j);
 							String transcriptText = alternative.transcript();
 							
-							if (result.isPartial()) {
-								// For partial results, track them and check if there's a pause
-								lastPartialTranscript = transcriptText;
-								long currentTime = System.currentTimeMillis();
-								
-								// If enough time has passed since last update, treat as pause
-								if (lastPartialTime > 0 && (currentTime - lastPartialTime) > PAUSE_THRESHOLD_MS) {
-									if (!transcriptText.isEmpty()) {
-										logger.info("Pause detected, translating partial result: {}", transcriptText);
-										translateAndSend(transcriptText, 0.8); // Lower confidence for partial
+							if (!transcriptText.isEmpty() && !result.isPartial()) {
+								// Only send final results for display and synthesize audio immediately
+								synchronized(textBuffer) {
+									if (textBuffer.length() > 0) {
+										textBuffer.append(" ");
 									}
+									textBuffer.append(transcriptText);
+									logger.debug("Added final result to buffer: {}", transcriptText);
 								}
-								lastPartialTime = currentTime;
-								logger.debug("Partial result {}: {}", j, transcriptText);
-							} else {
-								// Final result - always translate and send
-								logger.info("Processing final result {}", i);
 								
-								double confidence = alternative.items().stream()
-										.mapToDouble(item -> item.confidence() != null ? item.confidence() : 1.0)
-										.average()
-										.orElse(1.0);
-								
-								logger.info("Final result: {}, Confidence: {}", transcriptText, confidence);
-								translateAndSend(transcriptText, confidence);
-								
-								// Reset partial tracking
-								lastPartialTranscript = "";
-								lastPartialTime = 0;
+								logger.debug("Final result: {}", transcriptText);
+								translateAndSend(transcriptText, 1.0, true); // Synthesize audio as we go
 							}
 						}
 					}
@@ -473,6 +470,7 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 	@Override
 	public void complete() {
 		logger.info("Transcription completed");
+		
 		try {
 			if (session.isOpen()) {
 				session.sendMessage(new TextMessage("{\"status\": \"completed\"}"));
@@ -484,7 +482,7 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 		}
 	}
 
-	private void translateAndSend(String transcriptText, double confidence) {
+	private void translateAndSend(String transcriptText, double confidence, boolean shouldSynthesize) {
 		try {
 			if (session.isOpen() && !transcriptText.isEmpty()) {
 				// Translate to target language
@@ -500,11 +498,67 @@ class TranscriptionResponseHandler implements StartStreamTranscriptionResponseHa
 				String jsonResponse = "{\"transcript\": \"" + escapeJson(transcriptText) + "\", \"translation\": \"" + escapeJson(translatedText) + "\", \"confidence\": " + confidence + "}";
 				session.sendMessage(new TextMessage(jsonResponse));
 				logger.info("Sent transcript with translation");
+				
+				// Synthesize audio from translated text only if requested
+				if (shouldSynthesize) {
+					synthesizeSpeech(translatedText);
+				}
 			} else if (!session.isOpen()) {
 				logger.warn("Session not open, cannot send transcript");
 			}
 		} catch (Exception e) {
 			logger.error("Error sending transcript", e);
+		}
+	}
+
+	private void synthesizeSpeech(String translatedText) {
+		// Run in separate thread to avoid blocking
+		new Thread(() -> {
+			try {
+				String voiceId = getPollyVoiceId(targetLanguage);
+				logger.info("Starting Polly synthesis with voice: {} for text: {}", voiceId, translatedText);
+				
+				SynthesizeSpeechRequest synthesizeRequest = SynthesizeSpeechRequest.builder()
+						.text(translatedText)
+						.outputFormat(OutputFormat.MP3)
+						.voiceId(VoiceId.fromValue(voiceId))
+						.build();
+				
+				logger.info("Calling Polly synthesizeSpeech...");
+				byte[] audioBytes = pollyClient.synthesizeSpeech(synthesizeRequest).readAllBytes();
+				
+				logger.info("Synthesized audio: {} bytes", audioBytes.length);
+				
+				// Send audio as binary message
+				if (session.isOpen()) {
+					logger.info("Session is open, sending binary message with {} bytes", audioBytes.length);
+					BinaryMessage binaryMessage = new BinaryMessage(audioBytes);
+					session.sendMessage(binaryMessage);
+					logger.info("Sent synthesized audio to client");
+				} else {
+					logger.warn("Session is not open, cannot send audio");
+				}
+			} catch (Exception e) {
+				logger.error("Error synthesizing speech", e);
+			}
+		}).start();
+	}
+
+	private String getPollyVoiceId(String languageCode) {
+		switch (languageCode.toLowerCase()) {
+			case "en": return "Joanna";
+			case "es": return "Lucia";
+			case "fr": return "Celine";
+			case "de": return "Hans";
+			case "it": return "Giorgio";
+			case "pt": return "Vitoria";
+			case "ru": return "Maxim";
+			case "zh": return "Zhiyu";
+			case "ja": return "Mizuki";
+			case "ko": return "Seoyeon";
+			case "ar": return "Zeina";
+			case "hi": return "Aditi";
+			default: return "Joanna";
 		}
 	}
 
